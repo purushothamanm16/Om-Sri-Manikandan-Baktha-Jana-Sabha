@@ -1,4 +1,4 @@
-/* Manikandan Bhaktha Jana Sabha – divine golden temple theme */
+/* Om Sri Manikandan Baktha Jana Sabha – divine golden temple theme */
 :root {
   --black: #0b0806;
   --brown: #1c120c;
@@ -81,7 +81,7 @@ a { color: var(--gold-metal); }
   display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap;
 }
 .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; min-width: 0; }
-.brand img { width: 40px; height: 40px; flex: none; filter: drop-shadow(0 0 8px rgba(255, 200, 80, 0.5)); }
+.brand img { height: 52px; width: auto; flex: none; filter: drop-shadow(0 0 8px rgba(255, 200, 80, 0.45)); }
 .brand-name, .login-title, h1, h2 {
   font-family: var(--font-head);
   background: linear-gradient(180deg, var(--champagne), var(--gold) 55%, var(--gold-antique));
@@ -253,11 +253,25 @@ input[aria-invalid='true'], select[aria-invalid='true'], textarea[aria-invalid='
 .login-wrap { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 32px 16px; }
 .login-card { width: 100%; max-width: 440px; text-align: center; }
 .login-card form { text-align: left; margin-top: 22px; }
-.lamp { display: block; margin: 0 auto 10px; animation: flicker 3.4s ease-in-out infinite; filter: drop-shadow(0 0 18px rgba(255, 200, 80, 0.65)); }
-@keyframes flicker {
-  0%, 100% { filter: drop-shadow(0 0 16px rgba(255, 200, 80, 0.6)); }
-  35% { filter: drop-shadow(0 0 26px rgba(255, 210, 100, 0.85)); }
-  60% { filter: drop-shadow(0 0 14px rgba(255, 190, 70, 0.5)); }
+/* Lord Ayyappan on a golden halo (prabhamandalam) */
+.deity { position: relative; width: 270px; height: 276px; margin: 0 auto 26px; display: flex; align-items: flex-end; justify-content: center; }
+.deity::before {
+  content: ''; position: absolute; left: 50%; top: 160px; width: 232px; height: 232px; border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(255, 214, 120, 0.34) 0%, rgba(230, 194, 90, 0.16) 46%, rgba(230, 194, 90, 0) 72%);
+  border: 1px solid rgba(212, 175, 55, 0.5);
+  box-shadow: 0 0 44px rgba(212, 175, 55, 0.35), inset 0 0 34px rgba(212, 175, 55, 0.22);
+  animation: aura 5s ease-in-out infinite;
+}
+.deity::after {
+  content: ''; position: absolute; left: 50%; top: 160px; width: 250px; height: 250px; border-radius: 50%;
+  transform: translate(-50%, -50%); border: 1px dotted rgba(212, 175, 55, 0.35);
+}
+.deity img { position: relative; z-index: 1; height: 240px; width: auto; transform: translateX(15px);   /* centre the figure's visual weight on the halo */
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.65)) drop-shadow(0 0 14px rgba(255, 200, 80, 0.35)); }
+@keyframes aura {
+  0%, 100% { opacity: 0.85; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.045); }
 }
 .login-title { margin: 0; font-size: clamp(1.3rem, 6vw, 1.75rem); font-weight: 700; letter-spacing: 0.14em; line-height: 1.3; }
 
@@ -366,7 +380,7 @@ select {
 select option { background: #1c120c; color: var(--ivory); }
 input[type='date'], input[type='search'] { color-scheme: dark; }
 .nav-link.sheet-link { color: var(--gold-metal); }
-@media (min-width: 761px) { .header-inner { flex-wrap: nowrap; } }
+@media (min-width: 1100px) { .header-inner { flex-wrap: nowrap; } }
 
 .back { margin: 0 0 18px; font-family: var(--font-deco); font-size: 1.15rem; }
 .back a { text-decoration: none; }
