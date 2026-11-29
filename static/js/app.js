@@ -1,11 +1,19 @@
-/* Manikandan Bhaktha Jana Sabha – frontend (vanilla JS). No secrets live here. */
+/* Manikandan Bhaktha Jana Sabha – frontend (vanilla JS). No secrets live here.
+   One generic page (sheet.html) is built from the sheet's config embedded by the server. */
 (() => {
   'use strict';
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const nf = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
-  const money = (v) => (typeof v === 'number' ? '₹' + nf.format(v) : String(v ?? ''));
-  const label = (t) => (t === 'credit' ? 'Credit' : 'Debit');
+  const money = (v) => '₹' + nf.format(v);
+  const MONEY_KEYS = new Set(['amount', 'payment']);
+
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
 
   function uuid() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -17,11 +25,8 @@
 
   // ---------------------------------------------------------------- toasts
   function toast(message, kind = 'success') {
-    const box = $('#toasts');
-    const t = document.createElement('div');
-    t.className = `toast ${kind}`;
-    t.textContent = message;
-    box.appendChild(t);
+    const t = el('div', `toast ${kind}`, message);
+    $('#toasts').appendChild(t);
     setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 400); }, kind === 'error' ? 7000 : 4500);
   }
 
@@ -52,170 +57,250 @@
     return data;
   }
 
-  // ---------------------------------------------------------------- form helpers
-  function typeToggle(root) {
-    const buttons = [...root.querySelectorAll('.type-btn')];
-    let value = '';
-    const set = (v) => {
-      value = v;
-      buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === v)));
-    };
-    buttons.forEach((b) => b.addEventListener('click', () => { set(b.dataset.type); root.dispatchEvent(new Event('change')); }));
-    return { get value() { return value; }, set, reset: () => set('') };
-  }
-
-  function showErrors(form, errors) {
-    form.querySelectorAll('.field-error').forEach((p) => { p.textContent = errors[p.dataset.for] || ''; });
-    form.querySelectorAll('input, textarea').forEach((i) => i.removeAttribute('aria-invalid'));
-    Object.keys(errors).forEach((k) => {
-      const input = form.querySelector(`[data-for="${k}"]`)?.closest('.field')?.querySelector('input, textarea');
-      if (input) input.setAttribute('aria-invalid', 'true');
-    });
-  }
-
-  function validate(v) {
-    const errors = {};
-    if (!v.name.trim()) errors.name = 'Name is required.';
-    const amt = v.amount.trim().replace(/,/g, '');
-    if (!amt) errors.amount = 'Amount is required.';
-    else if (amt.startsWith('-')) errors.amount = 'Amount must be greater than zero.';
-    else if (!/^(\d+(\.\d*)?|\.\d+)$/.test(amt)) errors.amount = 'Enter a valid amount, for example 1500 or 250.50.';
-    else if (Number(amt) <= 0) errors.amount = 'Amount must be greater than zero.';
-    else if (!/^\d*\.?\d{0,2}$/.test(amt)) errors.amount = 'Amount can have at most 2 decimal places.';
-    if (!v.timestamp) errors.timestamp = 'Date and time is required.';
-    if (!v.type) errors.type = 'Please select Credit or Debit.';
-    return errors;
-  }
-
-  // "25-11-2025 09:37" (as stored in the sheet) -> "2025-11-25T09:37" (what the picker needs)
-  function toInputValue(s) {
-    const m = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})/.exec(s || '');
-    return m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}` : '';
-  }
-
   function setBusy(btn, busy, text) {
     btn.disabled = busy;
     btn.classList.toggle('loading', busy);
     if (text) btn.textContent = busy ? 'Please wait…' : text;
   }
 
-  function showFormError(el, msg) {
-    el.textContent = msg || '';
-    el.hidden = !msg;
+  function showFormError(box, msg) {
+    box.textContent = msg || '';
+    box.hidden = !msg;
   }
 
-  function focusFirstError(form, errors) {
-    const k = Object.keys(errors)[0];
-    if (k === 'type') form.querySelector('.type-btn')?.focus();
-    else form.querySelector(`[data-for="${k}"]`)?.closest('.field')?.querySelector('input, textarea')?.focus();
-  }
+  const toInputDate = (s) => {
+    const m = /^(\d{2})-(\d{2})-(\d{4})/.exec(s || '');
+    return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
+  };
 
-  // ================================================================ DASHBOARD
-  function initDashboard() {
-    const form = $('#tx-form');
-    const toggle = typeToggle($('#type-toggle'));
-    const btn = $('#submit-btn');
-    const formError = $('#form-error');
-    let clientId = uuid();      // same id is reused on retry, so a retry can never double-post
-    let busy = false;
+  // ================================================================ SHEET PAGE
+  function initSheet() {
+    const cfg = JSON.parse($('#sheet-config').textContent);
+    const slug = cfg.slug;
+    const lookups = { books: null, bookList: [], booksFailed: false, busNames: null };
+    const hasBus = cfg.fields.some((f) => f.source === 'bus_names');
 
-    const read = () => ({
-      name: $('#name').value, amount: $('#amount').value, timestamp: $('#timestamp').value,
-      type: toggle.value, description: $('#description').value,
-    });
+    // ------------------------------------------------ generic form builder
+    function setOptions(select, list) {
+      const current = select.value;
+      select.replaceChildren(new Option('Select…', ''));
+      list.forEach((o) => select.append(new Option(o, o)));
+      if (current && list.includes(current)) select.value = current;
+    }
 
-    $('#type-toggle').addEventListener('change', () => {
-      form.querySelector('[data-for="type"]').textContent = '';
-    });
+    function buildForm(container, prefix) {
+      const inputs = {};
+      const nameBoxes = {};
+      container.replaceChildren();
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (busy) return;
-      const data = read();
-      const errors = validate(data);
-      showErrors(form, errors);
-      showFormError(formError, '');
-      if (Object.keys(errors).length) { focusFirstError(form, errors); return; }
-
-      busy = true; setBusy(btn, true, 'Submit');
-      try {
-        const res = await api('POST', '/api/transactions', { ...data, client_id: clientId });
-        toast(`${label(data.type)} of ${money(Number(data.amount.replace(/,/g, '')))} recorded for ${data.name.trim().replace(/\s+/g, ' ')} (No. ${res.transaction.no}).`);
-        form.reset(); toggle.reset(); showErrors(form, {}); clientId = uuid();
-        $('#name').focus();
-      } catch (err) {
-        if (err.duplicate) {
-          toast('This entry was already recorded.', 'info');
-          form.reset(); toggle.reset(); clientId = uuid();
-        } else if (err.status !== 401) {
-          showFormError(formError, err.message);   // form values are kept
+      function showBookName(key) {
+        const box = nameBoxes[key];
+        const v = inputs[key].value.trim();
+        box.className = 'lookup-name';
+        if (!v) { box.textContent = 'Name will appear here'; box.classList.add('idle'); return; }
+        if (!lookups.books) {
+          box.textContent = lookups.booksFailed ? 'Book Details could not be loaded' : 'Loading Book Details…';
+          box.classList.add('idle');
+          return;
         }
-      } finally {
-        busy = false; setBusy(btn, false, 'Submit');
+        const name = /^\d+$/.test(v) ? lookups.books.get(Number(v)) : undefined;
+        if (name) { box.textContent = name; box.classList.add('found'); }
+        else { box.textContent = 'ERROR!'; box.classList.add('missing'); }
       }
-    });
-  }
 
-  // ================================================================ RECENT TRANSACTIONS
-  function initTransactions() {
+      cfg.fields.forEach((f) => {
+        const wrap = el('div', 'field');
+        const id = `${prefix}-${f.key}`;
+        const label = el('label', null, f.label);
+        label.htmlFor = id;
+        if (f.required === false) label.append(el('span', 'optional', ' (optional)'));
+
+        let input;
+        if (f.type === 'textarea') {
+          input = el('textarea'); input.rows = 3; input.maxLength = 500;
+        } else if (f.type === 'select') {
+          input = el('select');
+          setOptions(input, f.options || lookups.busNames || []);
+        } else if (f.type === 'date') {
+          input = el('input'); input.type = 'date';
+        } else {
+          input = el('input'); input.type = 'text'; input.autocomplete = 'off'; input.maxLength = 150;
+          if (f.type === 'int' || f.type === 'book_no') { input.inputMode = 'numeric'; input.maxLength = 12; }
+        }
+        input.id = id; input.name = f.key;
+        wrap.append(label, input);
+
+        if (f.type === 'book_no') {
+          const box = el('div', 'lookup-name');
+          box.setAttribute('aria-live', 'polite');
+          wrap.append(box);
+          nameBoxes[f.key] = box;
+          input.addEventListener('input', () => showBookName(f.key));
+        }
+        const err = el('p', 'field-error');
+        err.dataset.for = f.key;
+        wrap.append(err);
+        const clearError = () => { err.textContent = ''; input.removeAttribute('aria-invalid'); };
+        input.addEventListener('input', clearError);
+        input.addEventListener('change', clearError);
+        container.append(wrap);
+        inputs[f.key] = input;
+      });
+      Object.keys(nameBoxes).forEach(showBookName);
+
+      return {
+        read() {
+          const o = {};
+          cfg.fields.forEach((f) => { o[f.key] = inputs[f.key].value; });
+          return o;
+        },
+        write(vals) {
+          cfg.fields.forEach((f) => {
+            let v = vals[f.key] ?? '';
+            if (f.type === 'date') v = toInputDate(String(v));
+            const input = inputs[f.key];
+            if (f.type === 'select' && v && ![...input.options].some((o) => o.value === String(v))) {
+              input.append(new Option(String(v), String(v)));   // value no longer in the list: keep it visible
+            }
+            input.value = String(v);
+          });
+          Object.keys(nameBoxes).forEach(showBookName);
+        },
+        reset() {
+          cfg.fields.forEach((f) => { inputs[f.key].value = ''; });
+          Object.keys(nameBoxes).forEach(showBookName);
+          this.showErrors({});
+        },
+        refresh() {
+          cfg.fields.forEach((f) => { if (f.source === 'bus_names') setOptions(inputs[f.key], lookups.busNames || []); });
+          Object.keys(nameBoxes).forEach(showBookName);
+        },
+        showErrors(errors) {
+          container.querySelectorAll('.field-error').forEach((p) => { p.textContent = errors[p.dataset.for] || ''; });
+          cfg.fields.forEach((f) => {
+            if (errors[f.key]) inputs[f.key].setAttribute('aria-invalid', 'true');
+            else inputs[f.key].removeAttribute('aria-invalid');
+          });
+          const first = Object.keys(errors)[0];
+          if (first && inputs[first]) inputs[first].focus();
+        },
+      };
+    }
+
+    function validate(v) {
+      const errors = {};
+      cfg.fields.forEach((f) => {
+        const val = (v[f.key] ?? '').trim();
+        if (!val) { if (f.required !== false) errors[f.key] = `${f.label} is required.`; return; }
+        if (f.type === 'int' || f.type === 'book_no') {
+          if (!/^\d+$/.test(val)) errors[f.key] = `${f.label} must be a whole number (digits only).`;
+          else if (Number(val) <= 0) errors[f.key] = `${f.label} must be greater than zero.`;
+        }
+        if (f.type === 'book_no' && !errors[f.key]) {
+          if (!lookups.books) errors[f.key] = 'Book Details are not loaded yet. Please wait or reload the page.';
+          else if (!lookups.books.has(Number(val))) errors[f.key] = 'ERROR! This Book No is not in Book Details.';
+        }
+        if (f.type === 'select') {
+          const list = f.options || lookups.busNames;
+          if (!list) errors[f.key] = `The ${f.label} list is not loaded yet. Please reload the page.`;
+          else if (!list.includes(val)) errors[f.key] = `Choose a valid ${f.label} from the list.`;
+        }
+      });
+      return errors;
+    }
+
+    // ------------------------------------------------ lookups
+    function renderBooks() {
+      const body = $('#books-body');
+      if (!body) return;
+      const q = ($('#books-filter').value || '').trim().toLowerCase();
+      body.replaceChildren();
+      lookups.bookList
+        .filter((b) => !q || String(b.no).includes(q) || b.name.toLowerCase().includes(q))
+        .forEach((b) => {
+          const tr = el('tr');
+          tr.append(el('td', 'no', b.no), el('td', 'name', b.name));
+          body.append(tr);
+        });
+      $('#books-count').textContent = lookups.books ? `(${lookups.bookList.length})` : '';
+    }
+
+    async function loadBooks() {
+      try {
+        const d = await api('GET', '/api/lookups/books');
+        lookups.bookList = d.books;
+        lookups.books = new Map(d.books.map((b) => [b.no, b.name]));
+        lookups.booksFailed = false;
+      } catch (err) {
+        if (err.status === 401) return;
+        lookups.booksFailed = true;
+        toast(err.message, 'error');
+      }
+      entryForm.refresh(); editForm.refresh(); renderBooks();
+    }
+
+    async function loadBusNames() {
+      try {
+        lookups.busNames = (await api('GET', '/api/lookups/bus-names')).names;
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+        return;
+      }
+      entryForm.refresh(); editForm.refresh();
+    }
+
+    // ------------------------------------------------ recent records
     const status = $('#list-status');
     const tableWrap = $('#table-wrap');
+    const head = $('#tx-head');
     const body = $('#tx-body');
     const cards = $('#tx-cards');
-    const dialog = $('#edit-dialog');
-    const form = $('#edit-form');
-    const toggle = typeToggle($('#edit-type-toggle'));
-    const saveBtn = $('#edit-save');
-    const editError = $('#edit-error');
-    const notice = $('#move-notice');
-    let items = [];
-    let editing = null;
-    let busy = false;
+    const accent = cfg.tone === 'debit' ? 'debit' : 'credit';
+    let records = [];
 
-    const el = (tag, cls, text) => {
-      const n = document.createElement(tag);
-      if (cls) n.className = cls;
-      if (text !== undefined) n.textContent = text;
-      return n;
+    const fmt = (key, v) => {
+      if (v === '' || v == null) return '—';
+      return MONEY_KEYS.has(key) && typeof v === 'number' ? money(v) : String(v);
     };
 
-    function editButton(tx) {
+    function editButton(rec) {
       const b = el('button', 'btn-edit', 'Edit');
       b.type = 'button';
-      b.setAttribute('aria-label', `Edit ${label(tx.type)} entry for ${tx.name}`);
-      b.addEventListener('click', () => openEdit(tx));
+      b.setAttribute('aria-label', `Edit record in ${cfg.title}`);
+      b.addEventListener('click', () => openEdit(rec));
       return b;
     }
 
     function render() {
-      body.replaceChildren(); cards.replaceChildren();
-      items.forEach((tx) => {
-        // desktop table row
-        const tr = el('tr', tx.type);
-        tr.append(el('td', 'no', tx.no), el('td', 'name', tx.name), el('td', `amount ${tx.type}`, money(tx.amount)));
-        const typeTd = el('td'); typeTd.append(el('span', `badge ${tx.type}`, label(tx.type)));
-        tr.append(typeTd, el('td', 'desc', tx.description || '—'));
-        const act = el('td'); act.append(editButton(tx)); tr.append(act);
+      head.replaceChildren(); body.replaceChildren(); cards.replaceChildren();
+      cfg.columns.forEach((c) => head.append(el('th', null, c.label)));
+      head.append(el('th', null, 'Action'));
+
+      records.forEach((rec) => {
+        const tr = el('tr', accent);
+        cfg.columns.forEach((c) => {
+          const cls = c.key === 'description' ? 'desc' : MONEY_KEYS.has(c.key) ? `amount ${accent}` : c.key === 'timestamp' ? 'stamp' : '';
+          tr.append(el('td', cls, fmt(c.key, rec.values[c.key])));
+        });
+        const act = el('td'); act.append(editButton(rec)); tr.append(act);
         body.append(tr);
 
-        // mobile card
-        const c = el('article', `tx-card ${tx.type}`);
-        const top = el('div', 'tx-top');
-        top.append(el('span', 'tx-no', `No. ${tx.no}`), el('span', `badge ${tx.type}`, label(tx.type)));
-        c.append(top, el('div', 'tx-name', tx.name), el('div', `tx-amount ${tx.type}`, money(tx.amount)));
-        if (tx.description) c.append(el('div', 'tx-desc', tx.description));
-        c.append(editButton(tx));
-        cards.append(c);
+        const card = el('article', `tx-card ${accent}`);
+        const dl = el('dl');
+        cfg.columns.forEach((c) => {
+          dl.append(el('dt', null, c.label), el('dd', MONEY_KEYS.has(c.key) ? `amount ${accent}` : '', fmt(c.key, rec.values[c.key])));
+        });
+        card.append(dl, editButton(rec));
+        cards.append(card);
       });
     }
 
-    async function load() {
+    async function loadRecent() {
       status.hidden = false; status.className = 'status'; status.textContent = 'Loading…';
       try {
-        const data = await api('GET', '/api/transactions');
-        items = data.transactions || [];
-        if (!items.length) {
-          status.textContent = 'No transactions have been recorded through this website yet.';
+        records = (await api('GET', `/api/sheets/${slug}/recent`)).records || [];
+        if (!records.length) {
+          status.textContent = 'No records in this sheet yet.';
           tableWrap.hidden = true; cards.replaceChildren();
           return;
         }
@@ -226,81 +311,124 @@
         status.className = 'status error';
         status.textContent = err.message + ' ';
         const retry = el('button', 'btn-edit', 'Try again');
-        retry.type = 'button'; retry.addEventListener('click', load);
+        retry.type = 'button'; retry.addEventListener('click', loadRecent);
         status.append(retry);
       }
     }
 
-    function openEdit(tx) {
-      editing = tx;
-      $('#edit-name').value = tx.name;
-      $('#edit-amount').value = typeof tx.amount === 'number' ? String(tx.amount) : String(tx.amount ?? '');
-      $('#edit-timestamp').value = toInputValue(tx.timestamp);
-      $('#edit-description').value = tx.description || '';
-      toggle.set(tx.type);
-      showErrors(form, {}); showFormError(editError, ''); notice.hidden = true;
+    // ------------------------------------------------ new entry
+    const entryForm = buildForm($('#entry-fields'), 'new');
+    const form = $('#entry-form');
+    const btn = $('#submit-btn');
+    const formError = $('#form-error');
+    let clientId = uuid();      // reused on retry, so a retry can never double-post
+    let busy = false;
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const data = entryForm.read();
+      const errors = validate(data);
+      entryForm.showErrors(errors);
+      showFormError(formError, '');
+      if (Object.keys(errors).length) return;
+
+      busy = true; setBusy(btn, true, 'Submit');
+      try {
+        await api('POST', `/api/sheets/${slug}/records`, { ...data, client_id: clientId });
+        toast(`Record added to ${cfg.title}.`);
+        entryForm.reset(); clientId = uuid();
+        loadRecent();
+      } catch (err) {
+        if (err.duplicate) {
+          toast('This entry was already recorded.', 'info');
+          entryForm.reset(); clientId = uuid(); loadRecent();
+        } else if (err.status !== 401) {
+          showFormError(formError, err.message);   // form values are kept
+        }
+      } finally {
+        busy = false; setBusy(btn, false, 'Submit');
+      }
+    });
+
+    // ------------------------------------------------ edit / delete
+    const dialog = $('#edit-dialog');
+    const editFormEl = $('#edit-form');
+    const editForm = buildForm($('#edit-fields'), 'edit');
+    const saveBtn = $('#edit-save');
+    const deleteBtn = $('#edit-delete');
+    const editError = $('#edit-error');
+    let editing = null;
+
+    function openEdit(rec) {
+      editing = rec;
+      editForm.write(rec.values);
+      editForm.showErrors({});
+      showFormError(editError, '');
+      const bits = [];
+      if (cfg.has_serial && rec.values.no !== undefined) bits.push(`No. ${rec.values.no}`);
+      if (rec.values.timestamp) bits.push(`Submitted ${rec.values.timestamp}`);
+      $('#edit-meta').textContent = bits.join(' · ');
       dialog.showModal();
     }
 
-    $('#edit-type-toggle').addEventListener('change', () => {
-      notice.hidden = !editing || toggle.value === editing.type;
-    });
     $('#edit-cancel').addEventListener('click', () => { if (!busy) dialog.close(); });
     dialog.addEventListener('cancel', (e) => { if (busy) e.preventDefault(); });
 
-    const deleteBtn = $('#edit-delete');
+    function afterFailure(err) {
+      if ([403, 404, 409].includes(err.status)) loadRecent();   // list was out of date
+      if (err.status !== 401) showFormError(editError, err.message);   // modal stays open
+    }
+
+    editFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy || !editing) return;
+      const data = editForm.read();
+      const errors = validate(data);
+      editForm.showErrors(errors);
+      showFormError(editError, '');
+      if (Object.keys(errors).length) return;
+
+      busy = true; setBusy(saveBtn, true, 'Save Changes'); deleteBtn.disabled = true;
+      try {
+        await api('PUT', `/api/sheets/${slug}/records/${editing.row}`, { ...data, token: editing.token });
+        dialog.close();
+        toast('Record updated.');
+        await loadRecent();
+      } catch (err) {
+        afterFailure(err);
+      } finally {
+        busy = false; setBusy(saveBtn, false, 'Save Changes'); deleteBtn.disabled = false;
+      }
+    });
+
     deleteBtn.addEventListener('click', async () => {
       if (busy || !editing) return;
-      if (!confirm(`Delete the ${label(editing.type)} entry for ${editing.name} (${money(editing.amount)})? ` +
-                   'This removes it from the spreadsheet and cannot be undone.')) return;
+      if (!confirm(`Delete this record from ${cfg.title}?\n\nIt will be removed from the spreadsheet` +
+                   `${cfg.has_serial ? ' and the numbers below it will be updated' : ''}. This cannot be undone.`)) return;
       busy = true; deleteBtn.disabled = true; saveBtn.disabled = true;
       showFormError(editError, '');
       try {
-        await api('DELETE', `/api/transactions/${encodeURIComponent(editing.id)}`);
+        await api('DELETE', `/api/sheets/${slug}/records/${editing.row}?token=${encodeURIComponent(editing.token)}`);
         dialog.close();
-        toast('Transaction deleted and numbering updated.');
-        await load();
+        toast(cfg.has_serial ? 'Record deleted and numbering updated.' : 'Record deleted.');
+        await loadRecent();
       } catch (err) {
-        if (err.status === 404 || err.status === 403) load();   // list was out of date
-        if (err.status !== 401) showFormError(editError, err.message);
+        afterFailure(err);
       } finally {
         busy = false; deleteBtn.disabled = false; saveBtn.disabled = false;
       }
     });
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (busy || !editing) return;
-      const data = {
-        name: $('#edit-name').value, amount: $('#edit-amount').value,
-        timestamp: $('#edit-timestamp').value,
-        type: toggle.value, description: $('#edit-description').value,
-      };
-      const errors = validate(data);
-      showErrors(form, errors); showFormError(editError, '');
-      if (Object.keys(errors).length) { focusFirstError(form, errors); return; }
-
-      busy = true; setBusy(saveBtn, true, 'Save Changes');
-      try {
-        await api('PUT', `/api/transactions/${encodeURIComponent(editing.id)}`, data);
-        dialog.close();
-        toast(editing.type !== data.type
-          ? `Entry moved to ${label(data.type)} and both sheets renumbered.`
-          : 'Transaction updated.');
-        await load();
-      } catch (err) {
-        if (err.status === 404 || err.status === 403) load();   // list is out of date
-        if (err.status !== 401) showFormError(editError, err.message);   // modal stays open, values kept
-      } finally {
-        busy = false; setBusy(saveBtn, false, 'Save Changes');
-      }
-    });
-
-    load();
+    // ------------------------------------------------ books panel + start-up
+    if ($('#books-panel')) {
+      $('#books-filter').addEventListener('input', renderBooks);
+      $('#books-reload').addEventListener('click', loadBooks);
+    }
+    loadRecent();
+    if (cfg.has_books) loadBooks();
+    if (hasBus) loadBusNames();
   }
 
-  // ================================================================ boot
-  const page = document.body.dataset.page;
-  if (page === 'dashboard') initDashboard();
-  else if (page === 'transactions') initTransactions();
+  if (document.body.dataset.page === 'sheet') initSheet();
 })();

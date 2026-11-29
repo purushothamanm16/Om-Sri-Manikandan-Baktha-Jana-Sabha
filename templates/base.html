@@ -26,8 +26,7 @@
           <span class="brand-name">Manikandan Bhaktha Jana Sabha</span>
         </a>
         <nav class="nav" aria-label="Main">
-          <a href="/" class="nav-link {% if page == 'dashboard' %}active{% endif %}">New Entry</a>
-          <a href="/transactions" class="nav-link {% if page == 'transactions' %}active{% endif %}">Recent Transactions</a>
+          <a href="/" class="nav-link {% if page == 'home' %}active{% endif %}">All Sheets</a>
           {% if sheet_url %}<a href="{{ sheet_url }}" target="_blank" rel="noopener noreferrer" class="nav-link sheet-link">Open Spreadsheet &#8599;</a>{% endif %}
           <form method="post" action="/logout"><button type="submit" class="nav-link logout">Logout</button></form>
         </nav>

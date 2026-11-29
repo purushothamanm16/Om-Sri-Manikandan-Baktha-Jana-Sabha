@@ -7,19 +7,19 @@ import os
 import re
 import time
 import uuid
-from decimal import Decimal
+from datetime import datetime
 from pathlib import Path
 
 import bcrypt
 from dotenv import load_dotenv
-from fastapi import Body, Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
-from datetime import datetime
+
 import sheets
 
 load_dotenv()
@@ -51,7 +51,7 @@ app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, session_cookie="sab
                    max_age=SESSION_SECONDS, same_site="lax", https_only=COOKIE_SECURE)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
-try:
+try:   # link to the real spreadsheet, shown in the header after login
     templates.env.globals["sheet_url"] = (
         f"https://docs.google.com/spreadsheets/d/{sheets._spreadsheet_id()}/edit")
 except sheets.SheetsError:
@@ -168,6 +168,8 @@ def logout(request: Request):
     return RedirectResponse("/login", 303)
 
 
+
+
 # ---------------------------------------------------------------- pages
 @app.get("/healthz")
 def healthz():
@@ -175,201 +177,133 @@ def healthz():
 
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request):
+def home(request: Request):
+    """Sheet selection screen."""
     if not _authed(request):
         return RedirectResponse("/login", 303)
-    return templates.TemplateResponse(request, "dashboard.html", {"page": "dashboard"})
+    tiles = [{"slug": s, "title": sheets.SHEETS[s]["title"], "tone": sheets.SHEETS[s]["tone"]}
+             for s in sheets.ORDER]
+    return templates.TemplateResponse(request, "dashboard.html", {"page": "home", "tiles": tiles})
 
 
-@app.get("/transactions", response_class=HTMLResponse)
-def transactions_page(request: Request):
+@app.get("/sheet/{slug}", response_class=HTMLResponse)
+def sheet_page(request: Request, slug: str):
     if not _authed(request):
         return RedirectResponse("/login", 303)
-    return templates.TemplateResponse(request, "transactions.html", {"page": "transactions"})
+    if slug not in sheets.SHEETS:
+        return RedirectResponse("/", 303)
+    return templates.TemplateResponse(request, "sheet.html", {"page": "sheet", "sheet": sheets.public(slug)})
 
 
-# ---------------------------------------------------------------- transaction API
-AMOUNT_RE = re.compile(r"^(\d+(\.\d*)?|\.\d+)$")
-
-
+# ---------------------------------------------------------------- validation
 def _invalid(message):
     raise HTTPException(422, message)
 
 
-def validate(payload):
-    """Validate and clean a submitted transaction. Raises HTTPException(422) with a clear message."""
-    name = re.sub(r"\s+", " ", str(payload.get("name") or "")).strip()
-    if not name:
-        _invalid("Name is required.")
-    if len(name) > 100:
-        _invalid("Name must be 100 characters or fewer.")
-
-    raw = payload.get("amount")
-    if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
-        _invalid("Amount is required.")
-    text = str(raw).strip().replace(",", "")
-    if text.startswith("-"):
-        _invalid("Amount must be greater than zero.")
-    if not AMOUNT_RE.match(text):
-        _invalid("Enter a valid amount, for example 1500 or 250.50.")
-    amount = Decimal(text)
-    if amount <= 0:
-        _invalid("Amount must be greater than zero.")
-    if amount.as_tuple().exponent < -2:
-        _invalid("Amount can have at most 2 decimal places.")
-    if amount >= Decimal("1000000000000"):
-        _invalid("Amount is too large.")
-    amount_value = int(amount) if amount == amount.to_integral_value() else float(amount)
-
-    tx_type = str(payload.get("type") or "").strip().lower()
-    if not tx_type:
-        _invalid("Select Credit or Debit.")
-    if tx_type not in sheets.TABS:
-        _invalid("Invalid transaction type.")
-
-    raw_stamp = str(payload.get("timestamp") or "").strip().replace("T", " ")
-    if not raw_stamp:
-        _invalid("Date and time is required.")
-    stamp_dt = None
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
-        try:
-            stamp_dt = datetime.strptime(raw_stamp, fmt)
-            break
-        except ValueError:
-            pass
-    if stamp_dt is None or not (2000 <= stamp_dt.year <= 2100):
-        _invalid("Enter a valid date and time.")
-    stamp = stamp_dt.strftime("%d-%m-%Y %H:%M")        # stored exactly as typed (IST)
-
-    description = re.sub(r"[^\S\n]+", " ", str(payload.get("description") or ""))
-    description = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", description).strip()
-    if len(description) > 500:
-        _invalid("Description must be 500 characters or fewer.")
-
-    return {"name": name, "amount": amount_value, "type": tx_type,
-            "description": description, "stamp": stamp}
-    """Validate and clean a submitted transaction. Raises HTTPException(422) with a clear message."""
-    name = re.sub(r"\s+", " ", str(payload.get("name") or "")).strip()
-    if not name:
-        _invalid("Name is required.")
-    if len(name) > 100:
-        _invalid("Name must be 100 characters or fewer.")
-
-    raw = payload.get("amount")
-    if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
-        _invalid("Amount is required.")
-    text = str(raw).strip().replace(",", "")
-    if text.startswith("-"):
-        _invalid("Amount must be greater than zero.")
-    if not AMOUNT_RE.match(text):
-        _invalid("Enter a valid amount, for example 1500 or 250.50.")
-    amount = Decimal(text)
-    if amount <= 0:
-        _invalid("Amount must be greater than zero.")
-    if amount.as_tuple().exponent < -2:
-        _invalid("Amount can have at most 2 decimal places.")
-    if amount >= Decimal("1000000000000"):
-        _invalid("Amount is too large.")
-    amount_value = int(amount) if amount == amount.to_integral_value() else float(amount)
-
-    tx_type = str(payload.get("type") or "").strip().lower()
-    if not tx_type:
-        _invalid("Select Credit or Debit.")
-    if tx_type not in sheets.TABS:
-        _invalid("Invalid transaction type.")
-
-    raw_stamp = str(payload.get("timestamp") or "").strip().replace("T", " ")
-    if not raw_stamp:
-        _invalid("Date and time is required.")
-    stamp_dt = None
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
-        try:
-            stamp_dt = datetime.strptime(raw_stamp, fmt)
-            break
-        except ValueError:
-            pass
-    if stamp_dt is None or not (2000 <= stamp_dt.year <= 2100):
-        _invalid("Enter a valid date and time.")
-    stamp = stamp_dt.strftime("%d-%m-%Y %H:%M")        # stored exactly as typed (IST)
-
-    description = re.sub(r"[^\S\n]+", " ", str(payload.get("description") or ""))
-    description = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", description).strip()
-    if len(description) > 500:
-        _invalid("Description must be 500 characters or fewer.")
-
-    return {"name": name, "amount": amount_value, "type": tx_type,
-            "description": description, "stamp": stamp}
-    """Validate and clean a submitted transaction. Raises HTTPException(422) with a clear message."""
-    name = re.sub(r"\s+", " ", str(payload.get("name") or "")).strip()
-    if not name:
-        _invalid("Name is required.")
-    if len(name) > 100:
-        _invalid("Name must be 100 characters or fewer.")
-
-    raw = payload.get("amount")
-    if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
-        _invalid("Amount is required.")
-    text = str(raw).strip().replace(",", "")
-    if text.startswith("-"):
-        _invalid("Amount must be greater than zero.")
-    if not AMOUNT_RE.match(text):
-        _invalid("Enter a valid amount, for example 1500 or 250.50.")
-    amount = Decimal(text)
-    if amount <= 0:
-        _invalid("Amount must be greater than zero.")
-    if amount.as_tuple().exponent < -2:
-        _invalid("Amount can have at most 2 decimal places.")
-    if amount >= Decimal("1000000000000"):
-        _invalid("Amount is too large.")
-    amount_value = int(amount) if amount == amount.to_integral_value() else float(amount)
-
-    tx_type = str(payload.get("type") or "").strip().lower()
-    if not tx_type:
-        _invalid("Select Credit or Debit.")
-    if tx_type not in sheets.TABS:
-        _invalid("Invalid transaction type.")
-
-    description = re.sub(r"[^\S\n]+", " ", str(payload.get("description") or ""))
-    description = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", description).strip()
-    if len(description) > 500:
-        _invalid("Description must be 500 characters or fewer.")
-
-    return {"name": name, "amount": amount_value, "type": tx_type, "description": description}
+def _cfg(slug):
+    if slug not in sheets.SHEETS:
+        raise HTTPException(404, "Unknown sheet.")
+    return sheets.SHEETS[slug]
 
 
-@app.get("/api/transactions")
-def api_list(_: None = Depends(require_api)):
-    return {"transactions": sheets.list_recent()}
+def validate(cfg, payload):
+    """Check every form field of this sheet. Returns the cleaned values to write."""
+    values = {}
+    for f in cfg["fields"]:
+        key, label, kind = f["key"], f["label"], f["type"]
+        raw = payload.get(key)
+        text = "" if raw is None or isinstance(raw, (bool, list, dict)) else str(raw).strip()
+        if kind == "textarea":
+            text = re.sub(r"[^\S\n]+", " ", text)
+            text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text).strip()
+        else:
+            text = re.sub(r"\s+", " ", text)
+
+        if not text:
+            if f.get("required", True):
+                _invalid(f"{label} is required.")
+            values[key] = ""
+            continue
+
+        if kind in ("int", "book_no"):
+            if not re.fullmatch(r"\d+", text):
+                _invalid(f"{label} must be a whole number (digits only).")
+            number = int(text)
+            if number <= 0:
+                _invalid(f"{label} must be greater than zero.")
+            if number >= 10 ** 12:
+                _invalid(f"{label} is too large.")
+            values[key] = number
+        elif kind == "select":
+            options = f.get("options")
+            if options is None:                                  # filled from the Bus Name list tab
+                options = sheets.bus_names()
+                if text not in options:
+                    options = sheets.bus_names(refresh=True)     # maybe just added to the sheet
+            if text not in options:
+                _invalid(f"Choose a valid {label} from the list.")
+            values[key] = text
+        elif kind == "date":
+            try:
+                day = datetime.strptime(text, "%Y-%m-%d")
+            except ValueError:
+                _invalid(f"Enter a valid {label}.")
+            if not 2000 <= day.year <= 2100:
+                _invalid(f"Enter a valid {label}.")
+            values[key] = day.strftime("%d-%m-%Y")
+        else:
+            if len(text) > (500 if kind == "textarea" else 150):
+                _invalid(f"{label} is too long.")
+            values[key] = text
+
+    book_key = next((f["key"] for f in cfg["fields"] if f["type"] == "book_no"), None)
+    if book_key:
+        name = sheets.book_name(values[book_key])
+        if name is None:
+            _invalid(f"ERROR! Book No {values[book_key]} was not found in Book Details.")
+        values["name"] = name
+    return values
 
 
-@app.post("/api/transactions")
-def api_create(payload: dict = Body(...), _: None = Depends(require_api)):
-    tx = validate(payload)
+# ---------------------------------------------------------------- API
+@app.get("/api/lookups/books")
+def api_books(_: None = Depends(require_api)):
+    return {"books": sheets.books(refresh=True)}
+
+
+@app.get("/api/lookups/bus-names")
+def api_bus_names(_: None = Depends(require_api)):
+    return {"names": sheets.bus_names(refresh=True)}
+
+
+@app.get("/api/sheets/{slug}/recent")
+def api_recent(slug: str, _: None = Depends(require_api)):
+    _cfg(slug)
+    return {"records": sheets.list_recent(slug)}
+
+
+@app.post("/api/sheets/{slug}/records")
+def api_create(slug: str, payload: dict = Body(...), _: None = Depends(require_api)):
+    cfg = _cfg(slug)
+    values = validate(cfg, payload)
     try:
         client_id = str(uuid.UUID(str(payload.get("client_id"))))
     except ValueError:
         client_id = str(uuid.uuid4())
-    result = sheets.add_transaction(tx["type"], tx["name"], tx["amount"], tx["description"],
-                                    client_id, tx["stamp"])
-    return {"ok": True, "transaction": result}
+    result = sheets.add_record(slug, values, client_id)
+    return {"ok": True, **result}
 
 
-@app.put("/api/transactions/{tx_id}")
-def api_update(tx_id: str, payload: dict = Body(...), _: None = Depends(require_api)):
-    try:
-        tx_id = str(uuid.UUID(tx_id))
-    except ValueError:
-        raise HTTPException(404, "That transaction could not be found.")
-    tx = validate(payload)
-    result = sheets.update_transaction(tx_id, tx["type"], tx["name"], tx["amount"],
-                                       tx["description"], tx["stamp"])
-    return {"ok": True, "transaction": result}
+@app.put("/api/sheets/{slug}/records/{row}")
+def api_update(slug: str, row: int, payload: dict = Body(...), _: None = Depends(require_api)):
+    cfg = _cfg(slug)
+    values = validate(cfg, payload)
+    sheets.update_record(slug, row, str(payload.get("token") or ""), values)
+    return {"ok": True}
 
-@app.delete("/api/transactions/{tx_id}")
-def api_delete(tx_id: str, _: None = Depends(require_api)):
-    try:
-        tx_id = str(uuid.UUID(tx_id))
-    except ValueError:
-        raise HTTPException(404, "That transaction could not be found.")
-    sheets.delete_transaction(tx_id)
+
+@app.delete("/api/sheets/{slug}/records/{row}")
+def api_delete(slug: str, row: int, token: str = Query(""), _: None = Depends(require_api)):
+    _cfg(slug)
+    sheets.delete_record(slug, row, token)
     return {"ok": True}

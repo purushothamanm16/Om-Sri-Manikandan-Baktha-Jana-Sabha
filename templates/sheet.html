@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}{{ sheet.title }}{% endblock %}
+{% block content %}
+<main class="wrap wide sheet-page">
+  <p class="back"><a href="/">&larr; All sheets</a></p>
+
+  <section class="card entry-card" aria-labelledby="entry-title">
+    <div class="card-head">
+      <h1 id="entry-title">{{ sheet.title }}</h1>
+      <img class="divider" src="/static/images/divider.svg" alt="" width="240" height="24">
+      <p class="subtitle">New entry</p>
+    </div>
+
+    <form id="entry-form" novalidate>
+      <div id="entry-fields"></div>
+      <div class="form-error" id="form-error" role="alert" hidden></div>
+      <button type="submit" class="btn-gold" id="submit-btn">Submit</button>
+    </form>
+  </section>
+
+  {% if sheet.has_books %}
+  <details class="panel" id="books-panel">
+    <summary>Book Details <span id="books-count"></span></summary>
+    <div class="panel-body">
+      <div class="panel-tools">
+        <input id="books-filter" type="search" placeholder="Search by Book No or Name" autocomplete="off">
+        <button type="button" class="btn-edit" id="books-reload">Reload</button>
+      </div>
+      <div class="books-scroll">
+        <table class="mini-table">
+          <thead><tr><th>Book No</th><th>Name</th></tr></thead>
+          <tbody id="books-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </details>
+  {% endif %}
+
+  <section aria-labelledby="recent-title" class="recent">
+    <div class="section-head">
+      <h2 id="recent-title">RECENT RECORDS</h2>
+      <img class="divider" src="/static/images/divider.svg" alt="" width="240" height="24">
+      <p class="subtitle">The latest 5 entries in {{ sheet.title }}, newest first</p>
+    </div>
+    <div id="list-status" class="status" role="status">Loading…</div>
+    <div class="table-wrap" id="table-wrap" hidden>
+      <table>
+        <thead><tr id="tx-head"></tr></thead>
+        <tbody id="tx-body"></tbody>
+      </table>
+    </div>
+    <div class="cards" id="tx-cards"></div>
+  </section>
+</main>
+
+<dialog id="edit-dialog" aria-labelledby="edit-title">
+  <form id="edit-form" novalidate>
+    <div class="card-head">
+      <h2 id="edit-title">Edit Record</h2>
+      <img class="divider" src="/static/images/divider.svg" alt="" width="240" height="24">
+      <p class="subtitle" id="edit-meta"></p>
+    </div>
+    <div id="edit-fields"></div>
+    <div class="form-error" id="edit-error" role="alert" hidden></div>
+    <button type="button" class="btn-danger" id="edit-delete">Delete this record</button>
+    <div class="modal-actions">
+      <button type="button" class="btn-ghost" id="edit-cancel">Cancel</button>
+      <button type="submit" class="btn-gold" id="edit-save">Save Changes</button>
+    </div>
+  </form>
+</dialog>
+
+<script id="sheet-config" type="application/json">{{ sheet | tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="/static/js/app.js?v=6"></script>{% endblock %}
